@@ -6,7 +6,7 @@
 // backend.js for the capture and buffer.js for the replay buffer. The OBS
 // scene the app describes is reduced to what the capture can do: picture size,
 // frame rate, cursor, encoder and quality, audio sources per track, and the
-// box that hides the chat.
+// overlay that hides the chat (chat-overlay.js).
 
 const path = require('path');
 const { EventEmitter } = require('events');
@@ -14,15 +14,20 @@ const log = require('../log');
 const proc = require('../proc');
 const backends = require('./backend');
 const { Capture } = require('./buffer');
+const { coverFromSources, renderCover } = require('./chat-overlay');
 const { Mics } = require('./mic');
-const { which } = require('./util');
+const preview = require('./preview');
+const { which, sleep } = require('./util');
 
 const EXT = '.mp4';
 const withExt = (file) => (file.toLowerCase().endsWith(EXT) ? file : file + EXT);
 
 class Recorder extends EventEmitter {
-  /** notify(title, text): shows the user a message outside the app. */
-  constructor({ notify = () => {}, isGameRunning } = {}) {
+  /**
+   * notify(title, text): shows the user a message outside the app.
+   * games(): the app's games that are running, [{ exe, title }].
+   */
+  constructor({ notify = () => {}, isGameRunning, games = () => [] } = {}) {
     super();
     this.options = {};
     this.version = 'linuxwolf';
@@ -30,6 +35,8 @@ class Recorder extends EventEmitter {
     this.ffprobePath = which('ffprobe') || 'ffprobe';
     this.binFolderPath = path.dirname(this.ffmpegPath);
     this.notify = notify;
+    this.games = games;
+    this.previewSource = null; // what the app's scene preview shows
     this.isGameRunning = isGameRunning || ((exe) => proc.scanAll().some((p) => p.exe.toLowerCase() === exe.toLowerCase()));
     this.replay = null; // { capture, mics }
     this.recording = null; // { capture, mics, pin, filePath, listener }
@@ -92,13 +99,14 @@ class Recorder extends EventEmitter {
           cursor: game.captureCursor !== false,
           encoder,
           tracks: backends.audioTracks([...others, ...inputs]),
-          cover: backends.coverFromSources(sources),
-          target: b.kind === 'gsr' ? await backends.captureTarget(b) : 'screen',
+          cover: coverFromSources(sources),
+          target: b.kind === 'gsr' ? await backends.captureTarget(b, game.monitorId) : 'screen',
         };
+        if (o.cover) o.coverImage = await renderCover(o.cover, { ffmpeg: this.ffmpegPath });
         const cmd = await backends.captureCommand(b, o, fifo);
         if (cmd.coverMissing) {
           // Never record a chat the user asked to hide.
-          throw new Error('The chat cover needs a C compiler (package "gcc") and a current gpu-screen-recorder. Install them, or turn the chat overlay off in the video settings.');
+          throw new Error('The chat overlay needs a C compiler (package "gcc") and a current gpu-screen-recorder. Install them, or turn the chat overlay off in the video settings.');
         }
         return cmd;
       },
@@ -256,11 +264,41 @@ class Recorder extends EventEmitter {
     for (const s of this.live) await s.mics.setVolume(name, volume);
   }
 
-  /** Apps that play sound, in the shape of Archon's "visible windows" list. */
-  async soundApps() {
+  /**
+   * Archon's "visible windows": apps that play sound, for its audio settings,
+   * and the running games, by which it finds the preview's source.
+   */
+  async visibleWindows() {
     const b = await backends.detect();
+    const games = this.games().map((g) => ({ processId: 0, moduleName: g.exe, title: g.title }));
     const names = b.kind ? await backends.audioApps(b) : [];
-    return names.map((name) => ({ processId: 0, moduleName: name, title: name }));
+    return [...games, ...names.filter((n) => !games.some((g) => g.moduleName === n)).map((name) => ({ processId: 0, moduleName: name, title: name }))];
+  }
+
+  /** Archon's "desktop capture sources": the running games and the monitors. */
+  async captureSources() {
+    const b = await backends.detect();
+    const list = b.kind ? await backends.monitors(b) : [];
+    return [
+      ...this.games().map((g, i) => ({ id: `window:${i + 1}:0`, name: g.title, displayId: '' })),
+      ...list.map((m, i) => ({ id: `screen:${i}:0`, name: m.name, displayId: m.name })),
+    ];
+  }
+
+  /** The running game's picture without disturbing the user, or null. */
+  async previewGameFrame() {
+    if (this.previewSource?.displayId) return null;
+    const b = await backends.detect();
+    return b.kind === 'gsr' ? preview.gameFrame(this.games(), await backends.monitors(b)) : null;
+  }
+
+  async previewScreenshot(delayMs) {
+    const b = await backends.detect();
+    if (!b.kind) throw new Error(b.error);
+    // Ask which monitor is active only when the user has switched to the game.
+    await sleep(delayMs);
+    const target = b.kind === 'gsr' ? await backends.captureTarget(b, this.previewSource?.displayId) : 'screen';
+    return { file: await preview.screenshot(b, target) };
   }
 
   shutdown() {

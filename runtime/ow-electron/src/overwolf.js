@@ -10,6 +10,7 @@
 // app's entry in src/compat asks for, otherwise none, which is what MetaBot
 // needs for Aniimo.
 
+const path = require('path');
 const { EventEmitter } = require('events');
 const log = require('./log');
 const proc = require('./proc');
@@ -112,14 +113,17 @@ const IMPLEMENTATIONS = {
     return g;
   },
   utility: () => new Utility(),
-  recorder: () => {
-    const { app, Notification } = require('electron');
+  recorder: (packages) => {
+    const { app, ipcMain, Notification } = require('electron');
     const { Recorder } = require('./recorder');
     const recorder = new Recorder({
       notify: (title, body) => {
         if (Notification.isSupported()) new Notification({ title, body }).show();
       },
+      games: () => [...(packages.utility?.running.values() || [])].map((g) => ({ exe: path.basename(g.processInfo.fullPath), title: g.name })),
     });
+    ipcMain.handle('linuxwolf:preview-game-frame', () => recorder.previewGameFrame());
+    ipcMain.handle('linuxwolf:preview-screenshot', (e, delayMs) => recorder.previewScreenshot(Number(delayMs) || 0));
     if (globalThis.__linuxwolf) globalThis.__linuxwolf.recorder = recorder;
     app.on('will-quit', () => recorder.shutdown());
     process.on('exit', () => recorder.shutdown());
@@ -146,7 +150,7 @@ class Packages extends EventEmitter {
         log(`[overwolf] package "${name}" is not implemented, skipping`);
         continue;
       }
-      if (!this[name]) this[name] = make();
+      if (!this[name]) this[name] = make(this);
       log(`[overwolf] package ready: ${name}`);
       this.emit('loading', {}, name);
       const ready = [{}, name, `linuxwolf-${RUNTIME_VERSION}`];

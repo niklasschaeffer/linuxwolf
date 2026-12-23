@@ -10,6 +10,8 @@
 // in-game overlay (`overlay`) and game events (`gep`) stay off, and so do
 // Overwolf's ads and consent window.
 
+const path = require('path');
+
 module.exports = {
   packageName: 'archon',
   name: 'Archon',
@@ -47,10 +49,23 @@ module.exports = {
       },
       {
         // "Add application" in the audio settings lists open windows through
-        // PowerShell. Offer the apps that play sound instead.
-        id: 'audio-apps',
+        // PowerShell. Offer the apps that play sound instead, and the game.
+        id: 'visible-windows',
         find: /if\(process\.platform!=="win32"\)return ([\w$]+)\(\[\]\);(?=let [\w$]+=\(0,[\w$]+\.spawn\)\("powershell")/g,
-        replace: 'if(process.platform!=="win32")return $1(globalThis.__linuxwolf.recorder?globalThis.__linuxwolf.recorder.soundApps():[]);',
+        replace: 'if(process.platform!=="win32")return $1(globalThis.__linuxwolf.recorder?globalThis.__linuxwolf.recorder.visibleWindows():[]);',
+        expect: 'one',
+      },
+      {
+        // What the scene preview and "Monitor 1, 2, ..." can choose from.
+        id: 'capture-sources',
+        find: /\("get-desktop-capture-sources",async\(\)=>[\w$]+==="linux"\?\[\]:/g,
+        replace: '("get-desktop-capture-sources",async()=>globalThis.__linuxwolf.recorder?globalThis.__linuxwolf.recorder.captureSources():',
+        expect: 'one',
+      },
+      {
+        id: 'preview-source',
+        find: /\("set-recording-preview-source",async\(([\w$]+),([\w$]+)\)=>\{/g,
+        replace: '$&globalThis.__linuxwolf.recorder&&(globalThis.__linuxwolf.recorder.previewSource=$2);',
         expect: 'one',
       },
     ],
@@ -64,6 +79,11 @@ module.exports = {
         find: /(this\.getRecordingService=\(\)=>)this\.getOS\(\)==="win32"\?/g,
         replace: '$1true?',
         expect: 'one',
+      },
+      {
+        // The scene preview, where the chat overlay is placed.
+        id: 'scene-preview',
+        apply: (source) => ({ source: `${source}\n;require(${JSON.stringify(path.join(__dirname, '../recorder/preview-page.js'))});\n`, count: 1 }),
       },
     ],
   },
