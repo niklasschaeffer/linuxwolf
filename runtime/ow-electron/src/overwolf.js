@@ -6,12 +6,15 @@
 // ads) at runtime and announces each with packages.emit('ready', e, name,
 // version). Apps check `app.overwolf?.packages` and switch features off when
 // it is missing. Linuxwolf only announces the packages it really implements,
-// selected with LINUXWOLF_OW_PACKAGES (comma separated). Default: none, which
-// is what MetaBot needs for Aniimo.
+// selected with LINUXWOLF_OW_PACKAGES (comma separated). Default: what the
+// app's entry in src/compat asks for, otherwise none, which is what MetaBot
+// needs for Aniimo.
 
 const { EventEmitter } = require('events');
 const log = require('./log');
 const proc = require('./proc');
+const owGames = require('./opk/games');
+const { WinPaths } = require('./opk/winpath');
 
 const RUNTIME_VERSION = require('../package.json').version;
 
@@ -60,9 +63,45 @@ class Gep extends EventEmitter {
   }
 }
 
+/** Tells the app when one of its games starts or exits under Wine/Proton. */
 class Utility extends EventEmitter {
+  constructor({ procRoot, interval = 3000 } = {}) {
+    super();
+    this.procRoot = procRoot;
+    this.interval = interval;
+    this.games = [];
+    this.running = new Map(); // pid -> event
+  }
   async scan() {
     return [];
+  }
+  async trackGames(filter) {
+    this.games = (filter && filter.gamesIds) || [];
+    if (this.timer) return;
+    this.timer = setInterval(() => this.tick(), this.interval);
+    this.timer.unref?.();
+    // The app adds its listeners right after this call returns.
+    setTimeout(() => this.tick(), Math.min(500, this.interval)).unref?.();
+  }
+  tick() {
+    const now = new Map();
+    for (const g of owGames.running(this.games, this.procRoot)) now.set(g.pid, g);
+    for (const [pid, event] of this.running) {
+      if (now.has(pid)) continue;
+      this.running.delete(pid);
+      log(`[utility] game exited: ${event.name}`);
+      this.emit('game-exit', event);
+    }
+    for (const [pid, g] of now) {
+      if (this.running.has(pid)) continue;
+      // Linux path of the exe, so the app can look into the game's folder.
+      const paths = new WinPaths({ appDrive: '', prefix: () => g.winePrefix });
+      const fullPath = paths.toLinux(g.exePath) || g.exePath.replace(/\\/g, '/');
+      const event = { id: g.classId * 10 + 1, classId: g.classId, name: g.title, supported: true, type: 'Game', processInfo: { pid, fullPath, isElevated: false } };
+      this.running.set(pid, event);
+      log(`[utility] game started: ${g.title} (${fullPath})`);
+      this.emit('game-launched', event);
+    }
   }
 }
 
@@ -73,12 +112,32 @@ const IMPLEMENTATIONS = {
     return g;
   },
   utility: () => new Utility(),
+  recorder: () => {
+    const { app, Notification } = require('electron');
+    const { Recorder } = require('./recorder');
+    const recorder = new Recorder({
+      notify: (title, body) => {
+        if (Notification.isSupported()) new Notification({ title, body }).show();
+      },
+    });
+    if (globalThis.__linuxwolf) globalThis.__linuxwolf.recorder = recorder;
+    app.on('will-quit', () => recorder.shutdown());
+    process.on('exit', () => recorder.shutdown());
+    return recorder;
+  },
 };
 
 class Packages extends EventEmitter {
   constructor(enabled) {
     super();
     this.enabled = enabled;
+    this.announced = [];
+  }
+  /** Apps that subscribe after a package became ready still hear about it. */
+  on(event, listener) {
+    super.on(event, listener);
+    if (event === 'ready') for (const args of this.announced) setImmediate(() => listener(...args));
+    return this;
   }
   announce() {
     for (const name of this.enabled) {
@@ -90,16 +149,19 @@ class Packages extends EventEmitter {
       if (!this[name]) this[name] = make();
       log(`[overwolf] package ready: ${name}`);
       this.emit('loading', {}, name);
-      this.emit('ready', {}, name, `linuxwolf-${RUNTIME_VERSION}`);
+      const ready = [{}, name, `linuxwolf-${RUNTIME_VERSION}`];
+      this.announced.push(ready);
+      this.emit('ready', ...ready);
     }
   }
   relaunch() {
+    this.announced = [];
     setTimeout(() => this.announce(), 500);
   }
 }
 
-function install(app, { uid } = {}) {
-  const enabled = String(process.env.LINUXWOLF_OW_PACKAGES || '')
+function install(app, { uid, packages = [] } = {}) {
+  const enabled = String(process.env.LINUXWOLF_OW_PACKAGES ?? packages.join(','))
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
@@ -120,4 +182,4 @@ function install(app, { uid } = {}) {
   return overwolf;
 }
 
-module.exports = { install, Packages, OVERWOLF_GAME_IDS };
+module.exports = { install, Packages, Utility, OVERWOLF_GAME_IDS };

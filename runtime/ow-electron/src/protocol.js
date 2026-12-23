@@ -28,7 +28,7 @@ const log = require('./log');
 
 // Variables the Linuxwolf GUI sets for an app; the link handler starts the
 // app with the same ones.
-const PASS_ENV = ['LINUXWOLF_BACKEND', 'LINUXWOLF_OSD', 'LINUXWOLF_DEBUG', 'LINUXWOLF_ELECTRON', 'LINUXWOLF_OW_PACKAGES', 'LINUXWOLF_STEAM_ROOT'];
+const PASS_ENV = ['LINUXWOLF_BACKEND', 'LINUXWOLF_OSD', 'LINUXWOLF_DEBUG', 'LINUXWOLF_ELECTRON', 'LINUXWOLF_OW_PACKAGES', 'LINUXWOLF_STEAM_ROOT', 'LINUXWOLF_CAPTURE'];
 
 function applicationsDir(env = process.env) {
   return path.join(env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'applications');

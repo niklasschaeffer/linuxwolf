@@ -18,6 +18,8 @@ const KNOWN_GAMES = {
   4126040: { name: 'Aniimo', overwolfGameId: null },
   2707930: { name: 'Palia', overwolfGameId: 23186 },
   'wow-forever': { name: 'World of Warcraft: Forever', overwolfGameId: 28268, steam: false },
+  wow: { name: 'World of Warcraft', overwolfGameId: 765, steam: false },
+  'wow-classic': { name: 'World of Warcraft: Classic', overwolfGameId: 21630, steam: false },
 };
 const WINE_GAMES = Object.entries(KNOWN_GAMES).filter(([, g]) => g.steam === false);
 
