@@ -134,21 +134,26 @@ async function activeOutput() {
 }
 
 /**
- * What to record. LINUXWOLF_CAPTURE: "auto" (default: the monitor with the
- * focused window, i.e. the game), a monitor name such as "DP-1", or "portal"
- * (KDE's dialog, asks once which window or screen to share). With "auto", a
- * monitor chosen in the app (`monitorId`) wins.
+ * What to record: { target, auto }. LINUXWOLF_CAPTURE is "auto" (default), a
+ * monitor name such as "DP-1", or "portal" (KDE's dialog, asks once which
+ * window or screen to share). With "auto" it is the monitor chosen in the app
+ * (`monitorId`), else the one the game is on (`gameOutput()` resolves its name
+ * or null), else the one with the focused window. `auto` is true when the
+ * recording should follow the game to another monitor.
  */
-async function captureTarget(backend, monitorId = null, env = process.env) {
+async function captureTarget(backend, { monitorId = null, gameOutput = async () => null, env = process.env } = {}) {
   const wanted = env.LINUXWOLF_CAPTURE || 'auto';
-  if (wanted !== 'auto') return wanted;
+  if (wanted !== 'auto') return { target: wanted, auto: false };
   const list = await monitors(backend);
-  if (list.some((m) => m.name === monitorId)) return monitorId;
-  if (list.length > 1) {
-    const active = await activeOutput();
-    if (list.some((m) => m.name === active)) return active;
-  }
-  return list.length ? list[0].name : 'screen';
+  const known = (name) => list.some((m) => m.name === name);
+  if (known(monitorId)) return { target: monitorId, auto: false };
+  if (list.length < 2) return { target: list.length ? list[0].name : 'screen', auto: false };
+  const game = await gameOutput();
+  if (known(game)) return { target: game, auto: true };
+  const active = await activeOutput();
+  const target = known(active) ? active : list[0].name;
+  log(`[recorder] the game's monitor is not known (yet), starting with ${target}`);
+  return { target, auto: true };
 }
 
 /** OBS track bit masks -> one list of source ids per recorded track. */

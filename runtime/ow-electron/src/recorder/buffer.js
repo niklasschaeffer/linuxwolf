@@ -179,7 +179,15 @@ class Capture extends EventEmitter {
 
   release(pin) {
     this.pins.delete(pin);
+    if (this.retired && !this.pins.size) this.stop();
     if (this.disposed) this.dispose();
+  }
+
+  /** Stop and clean up as soon as no clip needs this capture any more. */
+  retire() {
+    this.retired = true;
+    this.once('end', () => this.dispose());
+    if (!this.pins.size) this.stop();
   }
 
   stop() {

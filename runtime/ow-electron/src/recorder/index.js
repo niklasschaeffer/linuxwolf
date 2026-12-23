@@ -15,6 +15,7 @@ const proc = require('../proc');
 const backends = require('./backend');
 const { Capture } = require('./buffer');
 const { coverFromSources, renderCover } = require('./chat-overlay');
+const { GameOutput } = require('./game-output');
 const { Mics } = require('./mic');
 const preview = require('./preview');
 const { which, sleep } = require('./util');
@@ -25,7 +26,7 @@ const withExt = (file) => (file.toLowerCase().endsWith(EXT) ? file : file + EXT)
 class Recorder extends EventEmitter {
   /**
    * notify(title, text): shows the user a message outside the app.
-   * games(): the app's games that are running, [{ exe, title }].
+   * games(): the app's games that are running, [{ pid, exe, title }].
    */
   constructor({ notify = () => {}, isGameRunning, games = () => [] } = {}) {
     super();
@@ -40,6 +41,7 @@ class Recorder extends EventEmitter {
     this.isGameRunning = isGameRunning || ((exe) => proc.scanAll().some((p) => p.exe.toLowerCase() === exe.toLowerCase()));
     this.replay = null; // { capture, mics }
     this.recording = null; // { capture, mics, pin, filePath, listener }
+    this.volumes = new Map(); // microphone volumes the app set while recording
     this.live = new Set(); // everything to kill when the app quits
   }
 
@@ -74,24 +76,51 @@ class Recorder extends EventEmitter {
   async isReplayActive() { return Boolean(this.replay); }
   async registerGames() {}
 
-  /** Start capturing with the app's OBS-style settings. */
-  async open(root, keepMs, settings, gameExit) {
+  /** The running games with this exe, for finding their window. */
+  gameWindows(exe) {
+    const games = this.games();
+    return games.filter((g) => !exe || g.exe.toLowerCase() === exe.toLowerCase());
+  }
+
+  /** The monitor the game's window is on, or null. */
+  async findGame(exe) {
+    const games = this.gameWindows(exe);
+    if (!games.length) return null;
+    const g = new GameOutput(games);
+    await g.start();
+    const name = await g.get(2500);
+    g.stop();
+    return name;
+  }
+
+  /**
+   * Start capturing with the app's OBS-style settings. `target` fixes the
+   * monitor; `quiet` leaves telling the user about a failure to the caller.
+   */
+  async open(root, keepMs, settings, gameExit, { target = null, quiet = false } = {}) {
     const b = await this.backend();
     if (!b.kind) throw new Error(b.error);
     const { videoSettings: video, audioSettings: audio = {}, videoEncoderSettings: encoder = {}, sources = [] } = settings;
     const game = sources.find((s) => s.name === 'game')?.properties || {};
+    const exe = game.gameProcess || game.executable;
     const mics = new Mics();
-    const session = { mics };
+    const session = { mics, target: 'screen', auto: false };
     this.live.add(session);
     session.capture = new Capture({
       root,
       keepMs,
       ffmpeg: this.ffmpegPath,
       command: async (fifo) => {
-        const inputs = await mics.open(audio.inputs || []);
+        const inputs = await mics.open((audio.inputs || []).map((i) => ({ ...i, volume: this.volumes.get(i.name) ?? i.volume })));
         const apps = (audio.applications || []).map((a) => ({ ...a, id: `app:${a.name}` }));
         const others = [...(audio.outputs || []), ...apps].filter((s) => s.volume !== 0);
         if (others.some((s) => s.volume !== undefined && s.volume !== 1)) log('[recorder] the volume of speakers and apps is recorded unchanged');
+        if (target) session.target = target;
+        else if (b.kind === 'gsr') {
+          // The game's window can take a moment to appear. Apps wait 10 s for
+          // the start, so not too long; followGame() corrects it later.
+          Object.assign(session, await backends.captureTarget(b, { monitorId: game.monitorId, gameOutput: () => this.findGame(exe) }));
+        }
         const o = {
           width: video.outputWidth || video.baseWidth,
           height: video.outputHeight || video.baseHeight,
@@ -100,7 +129,7 @@ class Recorder extends EventEmitter {
           encoder,
           tracks: backends.audioTracks([...others, ...inputs]),
           cover: coverFromSources(sources),
-          target: b.kind === 'gsr' ? await backends.captureTarget(b, game.monitorId) : 'screen',
+          target: session.target,
         };
         if (o.cover) o.coverImage = await renderCover(o.cover, { ffmpeg: this.ffmpegPath });
         const cmd = await backends.captureCommand(b, o, fifo);
@@ -122,10 +151,9 @@ class Recorder extends EventEmitter {
       mics.close();
       this.live.delete(session);
       log(`[recorder] ${e.message}`);
-      this.notify('Video recording did not start', e.message);
+      if (!quiet) this.notify('Video recording did not start', e.message);
       throw e;
     }
-    const exe = game.gameProcess || game.executable;
     if (gameExit && exe) {
       let seen = false;
       session.watch = setInterval(() => {
@@ -144,15 +172,28 @@ class Recorder extends EventEmitter {
   async startReplays(options, settings) {
     if (this.replay || this.starting) throw new Error('the replay buffer is already running');
     this.starting = true;
+    this.volumes.clear();
+    const open = (how) => this.open(options.rootFolder, options.bufferSecond * 1000 + 3000, settings, options.autoShutdownOnGameExit, how);
     let session;
     try {
-      session = await this.open(options.rootFolder, options.bufferSecond * 1000 + 3000, settings, options.autoShutdownOnGameExit);
+      session = await open();
     } finally {
       this.starting = false;
     }
+    if (!this.adoptReplay(session)) return;
+    log('[recorder] replay buffer running');
+    this.emit('replays-started', {});
+    if (session.auto) this.followGame(settings, open);
+  }
+
+  /** Make `session` the replay buffer. False if its capture is already over. */
+  adoptReplay(session) {
     this.replay = session;
     const ended = (error) => {
-      if (this.replay === session) this.replay = null;
+      if (this.replay !== session) return; // replaced by followGame()
+      this.replay = null;
+      this.follow?.stop();
+      this.follow = null;
       if (error) {
         log(`[recorder] ${error}`);
         this.notify('Video recording stopped', error);
@@ -162,11 +203,52 @@ class Recorder extends EventEmitter {
     };
     if (session.capture.ended) {
       ended(session.capture.failure());
-      return;
+      return false;
     }
     session.capture.once('end', ended);
-    log('[recorder] replay buffer running');
-    this.emit('replays-started', {});
+    return true;
+  }
+
+  /**
+   * While the replay buffer runs, move it to the game's monitor whenever the
+   * game turns up on another one. A clip that is being recorded at that moment
+   * is finished from the old monitor.
+   */
+  followGame(settings, open) {
+    const exe = settings.sources?.find((s) => s.name === 'game')?.properties?.gameProcess;
+    let timer = null;
+    let moving = false;
+    const move = async () => {
+      const old = this.replay;
+      const { name } = follow;
+      if (moving || !old || this.follow !== follow || name === old.target) return;
+      moving = true;
+      try {
+        log(`[recorder] the game is on ${name}, not ${old.target}: moving the recording there`);
+        const session = await open({ target: name, quiet: true });
+        if (this.replay !== old || session.capture.ended) {
+          // Stopped in the meantime.
+          session.capture.stop();
+          session.capture.dispose();
+          return;
+        }
+        this.adoptReplay(session);
+        old.capture.retire();
+      } catch {
+        // Logged by open(). The old monitor is better than no recording.
+      } finally {
+        moving = false;
+      }
+      if (this.replay && follow.name !== this.replay.target && this.replay !== old) later();
+    };
+    const later = () => {
+      clearTimeout(timer);
+      timer = setTimeout(move, 1000); // windows jump around while a game starts
+      timer.unref?.();
+    };
+    const follow = new GameOutput(this.gameWindows(exe), later);
+    this.follow = follow;
+    if (follow.games.length) follow.start();
   }
 
   async stopReplays() {
@@ -261,6 +343,7 @@ class Recorder extends EventEmitter {
   /** Volume of a microphone while recording (push-to-talk). */
   async updateAudioDevice({ name, volume }) {
     if (volume === undefined) return;
+    this.volumes.set(name, volume);
     for (const s of this.live) await s.mics.setVolume(name, volume);
   }
 
@@ -297,11 +380,12 @@ class Recorder extends EventEmitter {
     if (!b.kind) throw new Error(b.error);
     // Ask which monitor is active only when the user has switched to the game.
     await sleep(delayMs);
-    const target = b.kind === 'gsr' ? await backends.captureTarget(b, this.previewSource?.displayId) : 'screen';
+    const { target } = b.kind === 'gsr' ? await backends.captureTarget(b, { monitorId: this.previewSource?.displayId, gameOutput: () => this.findGame() }) : { target: 'screen' };
     return { file: await preview.screenshot(b, target) };
   }
 
   shutdown() {
+    this.follow?.stop();
     for (const s of this.live) {
       s.capture?.killNow();
       s.mics.close();

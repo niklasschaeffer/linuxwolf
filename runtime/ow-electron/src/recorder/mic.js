@@ -11,6 +11,8 @@ const childProcess = require('child_process');
 const log = require('../log');
 const { which, run } = require('./util');
 
+let seq = 0;
+
 class Mics {
   constructor() {
     this.list = []; // { name, volume, module, source }
@@ -20,10 +22,10 @@ class Mics {
   async open(inputs) {
     if (!inputs.length || !which('pactl')) return inputs;
     const out = [];
-    for (const [i, input] of inputs.entries()) {
+    for (const input of inputs) {
       let master = input.id.replace(/^device:/, '');
       if (master === 'default_input') master = (await run('pactl', ['get-default-source'])).stdout.trim();
-      const source = `linuxwolf_mic_${process.pid}_${i}`;
+      const source = `linuxwolf_mic_${process.pid}_${++seq}`;
       const args = ['load-module', 'module-remap-source', `master=${master}`, `source_name=${source}`, 'source_properties=device.description=Linuxwolf-recording'];
       if (input.mono) args.push('channels=1', 'channel_map=mono');
       const r = master ? await run('pactl', args) : { ok: false, stderr: 'no default source' };

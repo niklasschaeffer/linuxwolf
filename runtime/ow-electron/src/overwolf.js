@@ -120,7 +120,7 @@ const IMPLEMENTATIONS = {
       notify: (title, body) => {
         if (Notification.isSupported()) new Notification({ title, body }).show();
       },
-      games: () => [...(packages.utility?.running.values() || [])].map((g) => ({ exe: path.basename(g.processInfo.fullPath), title: g.name })),
+      games: () => [...(packages.utility?.running.values() || [])].map((g) => ({ pid: g.processInfo.pid, exe: path.basename(g.processInfo.fullPath), title: g.name })),
     });
     ipcMain.handle('linuxwolf:preview-game-frame', () => recorder.previewGameFrame());
     ipcMain.handle('linuxwolf:preview-screenshot', (e, delayMs) => recorder.previewScreenshot(Number(delayMs) || 0));
