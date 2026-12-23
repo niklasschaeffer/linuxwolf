@@ -34,15 +34,15 @@ the result with a test recording.
 
 | Variable | Meaning |
 |---|---|
-| `LINUXWOLF_CAPTURE=auto` | Default: the monitor chosen in Archon, otherwise the one KWin calls active when recording starts, normally the one with the game. |
+| `LINUXWOLF_CAPTURE=auto` | Default: the monitor chosen in Archon, otherwise the one the game's window is on. The recording follows the game to another monitor. |
 | `LINUXWOLF_CAPTURE=DP-1` | Always this monitor. |
 | `LINUXWOLF_CAPTURE=portal` | KDE's share dialog, where you can also pick only the game window. Asks once. |
 | `LINUXWOLF_RECORDER=x11` | ffmpeg with x264 instead of gpu-screen-recorder, X11 sessions only. |
 
 ## Limits
 
-- **The whole monitor is recorded**, not only the game. If you switch to
-  another window on that monitor during a pull, it is in the video. Use
+- **The whole monitor is recorded**, not only the game. If another window
+  covers the game during a pull, it is in the video. Use
   `LINUXWOLF_CAPTURE=portal` to record only the game window.
 - If the chat overlay cannot be drawn, recording refuses to start instead of
   showing the chat. If only its picture is missing (no network), a plain box
@@ -68,6 +68,8 @@ ow-electron packages `utility` (game detection) and `recorder` (OBS).
   gpu-screen-recorder → named pipe → ffmpeg, which cuts the stream into
   one-second segments. Old ones are deleted, so the folder is a replay buffer.
   A pull is saved by joining its segments without re-encoding.
+- `src/recorder/game-output.js` runs a small script in KWin that reports which
+  monitor the game's window is on (over D-Bus, `src/dbus.js`).
 - `src/recorder/chat-overlay.js` turns the overlay into a box and a raw picture;
   `native/gsr-chat-cover.c` is the plugin that paints them.
 - `src/recorder/preview.js` and `preview-page.js` feed Archon's scene preview.

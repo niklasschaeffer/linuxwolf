@@ -19,10 +19,8 @@
 //   set keepAbove on the window. This does not beat a focused fullscreen game.
 
 const childProcess = require('child_process');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const log = require('./log');
+const { runScript } = require('./kwin');
 
 const OSD_TYPES = '_KDE_NET_WM_WINDOW_TYPE_ON_SCREEN_DISPLAY,_NET_WM_WINDOW_TYPE_NOTIFICATION';
 
@@ -55,35 +53,15 @@ async function markOsdX11(win) {
   else log(`[windows] window 0x${id.toString(16)} "${win.getTitle()}" -> on-screen-display layer`);
 }
 
-let scriptSeq = 0;
 async function keepAboveKWin(win) {
   const title = win.getTitle();
-  const file = path.join(os.tmpdir(), `linuxwolf-kwin-${process.pid}-${++scriptSeq}.js`);
-  const name = `linuxwolf-${process.pid}-${scriptSeq}`;
-  fs.writeFileSync(
-    file,
-    `const list = workspace.windowList ? workspace.windowList() : workspace.clientList();
+  const unload = await runScript(`const list = workspace.windowList ? workspace.windowList() : workspace.clientList();
 for (const w of list) {
   if (w.pid === ${process.pid} && w.caption === ${JSON.stringify(title)}) {
     w.keepAbove = true; w.skipTaskbar = true; w.skipSwitcher = true; w.skipPager = true;
   }
-}`,
-  );
-  const load = await run('gdbus', ['call', '--session', '--dest', 'org.kde.KWin', '--object-path', '/Scripting', '--method', 'org.kde.kwin.Scripting.loadScript', file, name]);
-  const m = /\((-?\d+),?\)/.exec(load.stdout);
-  if (load.err || !m || Number(m[1]) < 0) {
-    log(`[windows] KWin script not loaded (not on KDE?): ${load.stderr.trim() || load.stdout.trim()}`);
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  for (const objPath of [`/Scripting/Script${m[1]}`, `/${m[1]}`]) {
-    const r = await run('gdbus', ['call', '--session', '--dest', 'org.kde.KWin', '--object-path', objPath, '--method', 'org.kde.kwin.Script.run']);
-    if (!r.err) break;
-  }
-  setTimeout(() => {
-    run('gdbus', ['call', '--session', '--dest', 'org.kde.KWin', '--object-path', '/Scripting', '--method', 'org.kde.kwin.Scripting.unloadScript', name]);
-    fs.rmSync(file, { force: true });
-  }, 2000).unref?.();
+}`);
+  setTimeout(unload, 2000).unref?.();
   log(`[windows] KWin keepAbove requested for "${title}"`);
 }
 

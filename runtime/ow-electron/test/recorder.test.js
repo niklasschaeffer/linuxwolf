@@ -128,13 +128,15 @@ test('chat overlay picture is opaque and exactly as big as the box', { skip: noV
   assert.equal(await renderCover({ width: 40, height: 40, color: '000000', image: path.join(dir, 'missing.png'), fit: 'cover' }, { out }), null);
 });
 
-test('a monitor chosen in the app is recorded, LINUXWOLF_CAPTURE wins', async () => {
+test('the game\'s monitor is recorded, unless the app or LINUXWOLF_CAPTURE chose one', async () => {
   const bin = path.join(tmpdir(), 'gsr');
   fs.writeFileSync(bin, '#!/bin/sh\necho "DP-1|2560x1440"; echo "HDMI-A-1|1920x1080"\n', { mode: 0o755 });
   const b = { kind: 'gsr', cmd: [bin] };
-  assert.equal(await backend.captureTarget(b, 'HDMI-A-1', {}), 'HDMI-A-1');
-  assert.equal(await backend.captureTarget(b, 'gone', {}), 'DP-1');
-  assert.equal(await backend.captureTarget(b, 'HDMI-A-1', { LINUXWOLF_CAPTURE: 'portal' }), 'portal');
+  const gameOutput = async () => 'HDMI-A-1';
+  assert.deepEqual(await backend.captureTarget(b, { monitorId: 'DP-1', gameOutput, env: {} }), { target: 'DP-1', auto: false });
+  assert.deepEqual(await backend.captureTarget(b, { monitorId: 'gone', gameOutput, env: {} }), { target: 'HDMI-A-1', auto: true });
+  assert.equal((await backend.captureTarget(b, { env: {} })).auto, true);
+  assert.deepEqual(await backend.captureTarget(b, { monitorId: 'DP-1', gameOutput, env: { LINUXWOLF_CAPTURE: 'portal' } }), { target: 'portal', auto: false });
 });
 
 test('replay buffer: clip from the past, saved as mp4', { skip: noVideo, timeout: 60000 }, async () => {
