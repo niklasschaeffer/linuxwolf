@@ -6,6 +6,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const backend = require('../src/recorder/backend');
 const { Recorder } = require('../src/recorder');
+const { coverFromSources, localImage, renderCover } = require('../src/recorder/chat-overlay');
 const { cleanStale } = require('../src/recorder/buffer');
 const { which, sleep } = require('../src/recorder/util');
 const { tmpdir } = require('./helpers');
@@ -29,12 +30,31 @@ test('GPU encoders get their OBS names', () => {
   assert.deepEqual(backend.encodersFromInfo({}), []);
 });
 
-test('the chat overlay becomes a black box, also when it is a custom one', () => {
-  const box = { name: 'chat-overlay-background', type: 'Color', properties: { width: 362, height: 215, transform: { positionX: -1, positionY: 505 } } };
-  const image = { name: 'chat-overlay', type: 'Image', properties: { transform: { positionX: 10, positionY: 20, boundsWidth: 300, boundsHeight: 100 } } };
-  assert.deepEqual(backend.coverFromSources([{ name: 'game' }, box, image]), { x: 0, y: 505, width: 362, height: 215 });
-  assert.deepEqual(backend.coverFromSources([image]), { x: 10, y: 20, width: 300, height: 100 });
-  assert.equal(backend.coverFromSources([{ name: 'game' }]), null);
+const box = { name: 'chat-overlay-background', type: 'Color', properties: { color: '#000000FF', width: 362, height: 215, transform: { positionX: -1, positionY: 505 } } };
+
+test('chat overlay: Archon\'s picture, a custom picture, a colour', () => {
+  const archon = { name: 'chat-overlay', type: 'Image', properties: { path: 'https://x/chat.jpg', transform: { positionX: -220, positionY: 212, cropLeft: 220 } } };
+  const custom = { name: 'chat-overlay', type: 'Image', properties: { path: '/home/a/b.png', transform: { positionX: 10, positionY: 20, boundsType: 'ScaleOuter', boundsWidth: 300, boundsHeight: 100 } } };
+  const color = { name: 'chat-overlay', type: 'Color', properties: { color: '#12abEFFF', width: 30, height: 20, transform: { positionX: 1, positionY: 2 } } };
+  assert.deepEqual(coverFromSources([{ name: 'game' }, box, archon]), { x: 0, y: 505, width: 362, height: 215, color: '000000', image: 'https://x/chat.jpg', fit: 'center' });
+  assert.deepEqual(coverFromSources([custom]), { x: 10, y: 20, width: 300, height: 100, color: '000000', image: '/home/a/b.png', fit: 'cover' });
+  assert.deepEqual(coverFromSources([color]), { x: 1, y: 2, width: 30, height: 20, color: '12abEF', image: null, fit: 'center' });
+  assert.equal(coverFromSources([{ name: 'game' }]), null);
+});
+
+test('chat overlay picture: downloads are cached, an old copy survives an outage', async () => {
+  const dir = path.join(tmpdir(), 'cache');
+  let calls = 0;
+  const fetch = async () => (++calls === 1 ? new Response('picture') : new Response('', { status: 503 }));
+  const file = await localImage('https://x/a.jpg', { dir, fetch });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'picture');
+  await localImage('https://x/a.jpg', { dir, fetch });
+  assert.equal(calls, 1);
+  fs.utimesSync(file, 1, 1);
+  assert.equal(await localImage('https://x/a.jpg', { dir, fetch }), file);
+  assert.equal(calls, 2);
+  await assert.rejects(localImage('https://x/other.jpg', { dir, fetch }), /503/);
+  assert.equal(await localImage('/some/file.png', { dir, fetch }), '/some/file.png');
 });
 
 test('track bit masks become one source list per track', () => {
@@ -84,6 +104,38 @@ exec ffmpeg -nostdin -loglevel error -y -re -f lavfi -i testsrc=s=320x240:r=30 -
 `;
 
 const noVideo = !which('ffmpeg') || !which('ffprobe') || !which('cc') ? 'needs ffmpeg and a C compiler' : false;
+
+test('chat overlay picture is opaque and exactly as big as the box', { skip: noVideo }, async () => {
+  const dir = tmpdir();
+  const out = path.join(dir, 'o.rgba');
+  const png = (name, filter) => execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', filter, '-frames:v', '1', path.join(dir, name)]);
+  png('red.png', 'color=red:s=40x40');
+  png('clear.png', 'color=white@0:s=40x40,format=rgba');
+  const at = (x, y, w) => [...fs.readFileSync(out).subarray((y * w + x) * 4, (y * w + x) * 4 + 4)];
+  const isRed = ([r, g, b, a]) => r > 240 && g < 15 && b < 15 && a === 255;
+
+  // Original size, centred: too wide for the box, not high enough.
+  assert.equal(await renderCover({ width: 20, height: 60, color: '000000', image: path.join(dir, 'red.png'), fit: 'center' }, { out }), out);
+  assert.deepEqual(at(10, 2, 20), [0, 0, 0, 255]);
+  assert.ok(isRed(at(0, 30, 20)));
+  // Scaled to fill.
+  await renderCover({ width: 100, height: 50, color: '000000', image: path.join(dir, 'red.png'), fit: 'cover' }, { out });
+  assert.ok(isRed(at(0, 0, 100)) && isRed(at(99, 49, 100)));
+  // See-through pictures still hide the chat.
+  await renderCover({ width: 40, height: 40, color: '000000', image: path.join(dir, 'clear.png'), fit: 'cover' }, { out });
+  assert.deepEqual(at(20, 20, 40), [0, 0, 0, 255]);
+  // No picture: the plain box is used.
+  assert.equal(await renderCover({ width: 40, height: 40, color: '000000', image: path.join(dir, 'missing.png'), fit: 'cover' }, { out }), null);
+});
+
+test('a monitor chosen in the app is recorded, LINUXWOLF_CAPTURE wins', async () => {
+  const bin = path.join(tmpdir(), 'gsr');
+  fs.writeFileSync(bin, '#!/bin/sh\necho "DP-1|2560x1440"; echo "HDMI-A-1|1920x1080"\n', { mode: 0o755 });
+  const b = { kind: 'gsr', cmd: [bin] };
+  assert.equal(await backend.captureTarget(b, 'HDMI-A-1', {}), 'HDMI-A-1');
+  assert.equal(await backend.captureTarget(b, 'gone', {}), 'DP-1');
+  assert.equal(await backend.captureTarget(b, 'HDMI-A-1', { LINUXWOLF_CAPTURE: 'portal' }), 'portal');
+});
 
 test('replay buffer: clip from the past, saved as mp4', { skip: noVideo, timeout: 60000 }, async () => {
   const dir = tmpdir();

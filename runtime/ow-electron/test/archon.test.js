@@ -13,6 +13,8 @@ const MAIN = [
   'function ovl(){return X.isElectronOverwolf&&hc()==="win32"}',
   '(0,os.platform)()==="win32"&&(process.defaultApp?a():b());',
   'new B({webPreferences:{preload:zl.join(__dirname,"preloads/preload.js")}});',
+  're("get-desktop-capture-sources",async()=>e==="linux"?[]:(await d.getSources({})).map(f));',
+  're("set-recording-preview-source",async(g,v)=>{Q=v});',
   'function vis(){return new Promise(e=>{if(process.platform!=="win32")return e([]);let t=(0,cp.spawn)("powershell",[])})}',
 ].join('');
 
@@ -26,8 +28,11 @@ test('Archon patches open detection and recording, not the overlay', () => {
   assert.match(source, /function ovl\(\)\{return X\.isElectronOverwolf&&hc\(\)==="win32"\}/);
   assert.match(source, /preload:globalThis\.__linuxwolf\.preload\(zl\.join/);
 
+  assert.match(source, /async\(\)=>globalThis\.__linuxwolf\.recorder\?globalThis\.__linuxwolf\.recorder\.captureSources\(\):\(await/);
+  assert.match(source, /async\(g,v\)=>\{globalThis\.__linuxwolf\.recorder&&\(globalThis\.__linuxwolf\.recorder\.previewSource=v\);Q=v\}/);
+
   const pre = applyPatches('this.getRecordingService=()=>this.getOS()==="win32"?new A:new B;', app.preloads['js/preloads/preload.js']);
-  assert.equal(pre.source, 'this.getRecordingService=()=>true?new A:new B;');
+  assert.match(pre.source, /^this\.getRecordingService=\(\)=>true\?new A:new B;\n;require\(".*preview-page\.js"\);\n$/);
 });
 
 test('apps that subscribe late still hear about ready packages', async () => {

@@ -72,6 +72,7 @@ Electron serves the app from `overwolf-extension://<uid>/` and gives it an
 - [x] ow-electron packages `utility` (game detection) and `recorder`
   (replay buffer and recording with gpu-screen-recorder).
 - [x] Install script, entry in the desktop app, headless test with the real app.
+- [x] Chat overlay with Archon's picture, scene preview to place it.
 - [ ] Record a real pull on Plasma (GPU encoding, Wayland, logged in).
 
 ## Step 3: Metabot + Aniimo end to end

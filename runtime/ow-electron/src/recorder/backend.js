@@ -136,34 +136,19 @@ async function activeOutput() {
 /**
  * What to record. LINUXWOLF_CAPTURE: "auto" (default: the monitor with the
  * focused window, i.e. the game), a monitor name such as "DP-1", or "portal"
- * (KDE's dialog, asks once which window or screen to share).
+ * (KDE's dialog, asks once which window or screen to share). With "auto", a
+ * monitor chosen in the app (`monitorId`) wins.
  */
-async function captureTarget(backend, env = process.env) {
+async function captureTarget(backend, monitorId = null, env = process.env) {
   const wanted = env.LINUXWOLF_CAPTURE || 'auto';
   if (wanted !== 'auto') return wanted;
   const list = await monitors(backend);
+  if (list.some((m) => m.name === monitorId)) return monitorId;
   if (list.length > 1) {
     const active = await activeOutput();
     if (list.some((m) => m.name === active)) return active;
   }
   return list.length ? list[0].name : 'screen';
-}
-
-/**
- * The part of the picture to black out (the chat window), in output pixels,
- * from the app's OBS scene: { x, y, width, height } or null.
- */
-function coverFromSources(sources = []) {
-  const src = sources.find((s) => s.name === 'chat-overlay-background') || sources.find((s) => s.name === 'chat-overlay');
-  if (!src) return null;
-  const p = src.properties || {};
-  const t = p.transform || {};
-  const width = p.width || t.boundsWidth;
-  const height = p.height || t.boundsHeight;
-  if (!width || !height) return null;
-  const x = Math.max(0, Math.round(t.positionX || 0));
-  const y = Math.max(0, Math.round(t.positionY || 0));
-  return { x, y, width: Math.round(width), height: Math.round(height) };
 }
 
 /** OBS track bit masks -> one list of source ids per recorded track. */
@@ -201,7 +186,7 @@ function gsrArgs(o, output, { muxerOptions = true, plugin = null } = {}) {
   args.push('-cursor', o.cursor ? 'yes' : 'no', '-k', codecOf(o.encoder.type));
   if (o.encoder.type === SOFTWARE) args.push('-encoder', 'cpu');
   args.push('-bm', 'qp', '-q', gsrQuality(o.encoder), '-keyint', '1', '-ac', 'aac', '-v', 'no');
-  if (o.target === 'portal') args.push('-restore-portal-session', 'yes', '-portal-session-token-filepath', portalTokenFile());
+  args.push(...portalArgs(o.target));
   for (const ids of o.tracks) args.push('-a', ids.join('|'));
   if (muxerOptions) args.push('-ffmpeg-opts', Object.entries(MKV_LIVE).map(([k, v]) => `${k}=${v}`).join(';'));
   if (plugin) args.push('-p', plugin);
@@ -209,8 +194,18 @@ function gsrArgs(o, output, { muxerOptions = true, plugin = null } = {}) {
   return args;
 }
 
-function portalTokenFile() {
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'linuxwolf', 'capture-portal-token');
+function portalArgs(target) {
+  if (target !== 'portal') return [];
+  const token = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'linuxwolf', 'capture-portal-token');
+  return ['-restore-portal-session', 'yes', '-portal-session-token-filepath', token];
+}
+
+/** Command that writes one picture of `target` to a .jpg file. */
+function screenshotCommand(backend, target, file, display = process.env.DISPLAY) {
+  if (backend.kind === 'x11') {
+    return { cmd: backend.cmd[0], args: ['-nostdin', '-loglevel', 'error', '-y', '-f', 'x11grab', '-draw_mouse', '0', '-i', display, '-frames:v', '1', '-q:v', '3', file] };
+  }
+  return { cmd: backend.cmd[0], args: [...backend.cmd.slice(1), '-w', target, '-cursor', 'no', ...portalArgs(target), '-o', file] };
 }
 
 function pulseName(id) {
@@ -224,8 +219,17 @@ function x11Args(o, output, display = process.env.DISPLAY) {
   args.push('-thread_queue_size', '512', '-f', 'x11grab', '-framerate', String(o.fps), '-draw_mouse', o.cursor ? '1' : '0', '-i', display);
   const ids = [...new Set(o.tracks.flat())].filter((id) => !id.startsWith('app:'));
   for (const id of ids) args.push('-thread_queue_size', '512', '-f', 'pulse', '-fragment_size', '4096', '-isync', '0', '-i', pulseName(id)); // low latency, on the video's clock
-  const filters = [`[0:v]scale=${o.width}:${o.height}:force_original_aspect_ratio=decrease:force_divisible_by=2`];
-  if (o.cover) filters[0] += `,drawbox=x=${o.cover.x}:y=${o.cover.y}:w=${o.cover.width}:h=${o.cover.height}:color=black:t=fill`;
+  // Same picture as in the app's preview: fitted into the output size, so the
+  // chat overlay's position matches.
+  const filters = [`[0:v]scale=${o.width}:${o.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${o.width}:${o.height}:(ow-iw)/2:(oh-ih)/2`];
+  if (o.cover) {
+    const { x, y, width: w, height: h, color = '000000' } = o.cover;
+    filters[0] += `,drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=0x${color}:t=fill`;
+    if (o.coverImage) {
+      args.push('-f', 'rawvideo', '-pixel_format', 'rgba', '-video_size', `${w}x${h}`, '-framerate', '1', '-i', `file:${o.coverImage}`);
+      filters[0] += `[bg];[bg][${ids.length + 1}:v]overlay=${x}:${y}:eof_action=repeat`;
+    }
+  }
   filters[0] += ',format=yuv420p[v]';
   const maps = ['-map', '[v]'];
   o.tracks.map((t) => t.filter((id) => ids.includes(id))).filter((t) => t.length).forEach((t, i) => {
@@ -243,7 +247,7 @@ function x11Args(o, output, display = process.env.DISPLAY) {
 
 const COVER_SRC = path.join(__dirname, '../../native/gsr-chat-cover.c');
 
-/** Build (once) the gpu-screen-recorder plugin that blacks out the chat. Returns its path or null. */
+/** Build (once) the gpu-screen-recorder plugin that paints the chat overlay. Returns its path or null. */
 async function coverPlugin(dir = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'linuxwolf')) {
   const out = path.join(dir, 'gsr-chat-cover.so');
   try {
@@ -253,7 +257,7 @@ async function coverPlugin(dir = path.join(process.env.XDG_DATA_HOME || path.joi
   if (!cc) return null;
   fs.mkdirSync(dir, { recursive: true });
   const tmp = `${out}.${process.pid}`;
-  const r = await run(cc, ['-shared', '-fPIC', '-O2', '-o', tmp, COVER_SRC, '-ldl'], 30000);
+  const r = await run(cc, ['-shared', '-fPIC', '-O2', '-o', tmp, COVER_SRC, '-ldl', '-lm'], 30000);
   if (!r.ok) {
     log(`[recorder] could not build the chat cover: ${r.stderr.trim()}`);
     return null;
@@ -270,7 +274,11 @@ async function captureCommand(backend, o, output) {
   const text = help.stdout + help.stderr;
   const muxerOptions = text.includes('-ffmpeg-opts');
   const plugin = o.cover && /\s\[?-p\b/.test(text) ? await coverPlugin() : null;
-  const env = plugin ? { LINUXWOLF_COVER: [o.cover.x, o.cover.y, o.cover.width, o.cover.height, o.width, o.height].join(',') } : {};
+  const env = plugin ? {
+    LINUXWOLF_COVER: [o.cover.x, o.cover.y, o.cover.width, o.cover.height, o.width, o.height].join(','),
+    LINUXWOLF_COVER_COLOR: o.cover.color || '000000',
+    LINUXWOLF_COVER_IMAGE: o.coverImage || '',
+  } : {};
   const pre = backend.cmd.slice(1);
   if (backend.flatpak) pre.splice(1, 0, ...Object.entries(env).map(([k, v]) => `--env=${k}=${v}`));
   return {
@@ -285,5 +293,5 @@ async function captureCommand(backend, o, output) {
 
 module.exports = {
   SOFTWARE, isWayland, detect, parseInfo, encodersFromInfo, encoders, monitors, audioDevices, audioApps,
-  captureTarget, coverFromSources, audioTracks, gsrQuality, gsrArgs, x11Args, coverPlugin, captureCommand,
+  captureTarget, audioTracks, gsrQuality, gsrArgs, x11Args, screenshotCommand, coverPlugin, captureCommand,
 };
