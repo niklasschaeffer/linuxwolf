@@ -8,7 +8,7 @@ const { execFileSync } = require('child_process');
 const paths = require('./paths');
 const steam = require('../../../runtime/ow-electron/src/steam');
 
-const TOOLS = ['curl', 'openssl', '7z', 'python3', 'sha256sum', 'xprop', 'cargo', 'steam'];
+const TOOLS = ['curl', 'openssl', '7z', 'python3', 'sha256sum', 'xprop', 'cargo', 'steam', 'gpu-screen-recorder', 'ffmpeg'];
 
 function which(name, envPath = process.env.PATH || '') {
   for (const dir of envPath.split(':').filter(Boolean)) {

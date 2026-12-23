@@ -82,8 +82,8 @@ Module._load = function (request, parent, isMain) {
 globalThis.__linuxwolf = { version: require('../package.json').version, steam, registry, inertWindow: require('./windows').inertWindow };
 
 // 3. App-specific compatibility patches, app.overwolf, window handling.
-require('./compat').install(uid, appRoot);
-require('./overwolf').install(app, { uid });
+const compat = require('./compat').install(uid, appRoot, { name: pkg.name, version: pkg.version, cacheDir: path.join(app.getPath('userData'), 'linuxwolf-preloads') });
+require('./overwolf').install(app, { uid, packages: compat?.packages });
 require('./windows').install(app, BrowserWindow);
 require('./protocol').install(app, { uid, appRoot, launchPath: path.resolve(lwOpt('app')), productName, linkLog: path.join(stateDir, 'linuxwolf-links.log') });
 

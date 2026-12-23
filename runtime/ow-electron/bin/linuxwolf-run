@@ -9,13 +9,18 @@
 #   LINUXWOLF_BACKEND=x11|wayland   window system (default: x11, i.e. XWayland
 #                                   on a Wayland session; see src/windows.js)
 #   LINUXWOLF_ELECTRON=<path>       Electron binary (default: the one from npm)
-#   LINUXWOLF_OW_PACKAGES=gep,...   Overwolf packages to announce (default: none)
+#   LINUXWOLF_OW_PACKAGES=gep,...   Overwolf packages to announce (default:
+#                                   what the app needs, see src/compat)
 #   LINUXWOLF_STEAM_ROOT=<path>     Steam install, if not in a standard place
+#   LINUXWOLF_CAPTURE=auto|<monitor>|portal   what video recording records
+#                                   (default: the monitor with the game)
+#   LINUXWOLF_RECORDER=x11          record with ffmpeg instead of
+#                                   gpu-screen-recorder (X11 sessions only)
 set -euo pipefail
 
 here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 if [[ $# -lt 1 ]]; then
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 app="$1"; shift

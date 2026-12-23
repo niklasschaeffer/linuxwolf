@@ -13,7 +13,7 @@ test('compareVersions sorts numerically', () => {
 
 test('nothing installed: known apps listed as not installed', () => {
   const apps = catalog.listApps(tmpdir());
-  assert.deepStrictEqual(apps.map((a) => [a.id, a.installed]), [['metabot', false], ['thgl-companion', false], ['wow-forever-map', false]]);
+  assert.deepStrictEqual(apps.map((a) => [a.id, a.installed]), [['metabot', false], ['thgl-companion', false], ['wow-forever-map', false], ['archon', false]]);
 });
 
 test('newest installed MetaBot version wins, unknown ow-electron apps are listed too', () => {
@@ -78,4 +78,18 @@ test('classic Overwolf apps: WoW Forever Map and other .opk apps', () => {
   assert.strictEqual(cmd.file, paths.runner());
   assert.deepStrictEqual(cmd.args, [newest]);
   for (const f of [paths.tool('fetch-opk-app.sh'), paths.tool('fetch-overwolf-app.sh')]) assert.ok(fs.existsSync(f), `${f} exists`);
+});
+
+test('Archon has no Overwolf uid: own folder and install script', () => {
+  const dir = tmpdir();
+  const appDir = fakeOwApp(dir, 'archon', '9.7.90', { productName: 'Archon App' });
+  const apps = catalog.listApps(dir);
+  const a = apps.find((x) => x.id === 'archon');
+  assert.strictEqual(a.installed, true);
+  assert.strictEqual(a.path, appDir);
+  assert.strictEqual(a.installDir, path.join(dir, 'archon'));
+  assert.deepStrictEqual(apps.filter((x) => x.custom), []);
+  assert.deepStrictEqual(catalog.installCommand(a), [paths.tool('fetch-archon.sh')]);
+  assert.ok(fs.existsSync(paths.tool('fetch-archon.sh')));
+  assert.deepStrictEqual(catalog.launchCommand(a, {}).args, [appDir]);
 });

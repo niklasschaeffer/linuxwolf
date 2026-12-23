@@ -12,7 +12,8 @@ const WOW_FOREVER_MAP_UID = 'pjmcljgifdbecdpkdjjaklihmacmfjdondplefhg';
 /**
  * Known apps. `games` are the games the app is useful for on Linux (the GUI
  * starts the app with these games when auto-start is on): Steam app ids, or
- * keys of non-Steam games in games.KNOWN_GAMES.
+ * keys of non-Steam games in games.KNOWN_GAMES. Apps are installed in a folder
+ * named after their Overwolf uid, or `dir` for apps without one.
  */
 const KNOWN_APPS = [
   {
@@ -48,7 +49,22 @@ const KNOWN_APPS = [
     source: "Overwolf's store catalog",
     needs: ['curl', 'python3'],
   },
+  {
+    id: 'archon',
+    name: 'Archon App',
+    kind: 'ow-electron',
+    dir: 'archon',
+    tool: 'fetch-archon.sh',
+    games: ['wow', 'wow-classic', 'wow-forever'],
+    description: 'Warcraft Logs uploader with video recording of your pulls. Linuxwolf adds the game detection and the recorder that the Linux version lacks.',
+    homepage: 'https://www.archon.gg/download',
+    source: "Archon's release feed",
+    needs: ['curl', 'openssl'],
+    uses: ['gpu-screen-recorder', 'ffmpeg'],
+  },
 ];
+const folderOf = (app) => app.dir || app.uid;
+const FOLDERS = new Set(KNOWN_APPS.map((a) => a.dir).filter(Boolean));
 
 /** Compare dotted version strings numerically ("4.0.10" > "4.0.4"). */
 function compareVersions(a, b) {
@@ -88,12 +104,12 @@ function readOpkManifest(versionDir) {
   }
 }
 
-/** Installed classic Overwolf apps (.opk, unpacked): Map uid -> { dir, version, versions, productName }. */
+/** Installed classic Overwolf apps (.opk, unpacked): Map folder -> { dir, version, versions, productName }. */
 function installedOpk(appsDir = paths.appsDir()) {
   return installedBy(appsDir, (dir) => fs.existsSync(path.join(dir, 'manifest.json')), (dir) => readOpkManifest(dir)?.meta?.name);
 }
 
-/** Installed ow-electron apps: Map uid -> { dir, version, versions, productName }. */
+/** Installed ow-electron apps: Map folder -> { dir, version, versions, productName }. */
 function installedOwElectron(appsDir = paths.appsDir()) {
   return installedBy(appsDir, isAppDir, (dir) => {
     const pkg = readAppPackage(dir) || {};
@@ -105,7 +121,7 @@ function installedBy(appsDir, isInstalled, nameOf) {
   const out = new Map();
   let uids = [];
   try {
-    uids = fs.readdirSync(appsDir).filter((n) => /^[a-z]{40}$/.test(n));
+    uids = fs.readdirSync(appsDir).filter((n) => /^[a-z]{40}$/.test(n) || FOLDERS.has(n));
   } catch {}
   for (const uid of uids) {
     let versions = [];
@@ -140,12 +156,12 @@ function listApps(appsDir = paths.appsDir()) {
   const apps = KNOWN_APPS.map((a) => {
     const app = { ...a, installed: false, version: null, path: null };
     const ow = installed[a.kind];
-    if (ow && ow.has(a.uid)) {
-      const i = ow.get(a.uid);
-      Object.assign(app, { installed: true, version: i.version, path: i.dir, installDir: path.join(appsDir, a.uid) });
-      ow.delete(a.uid);
+    if (ow && ow.has(folderOf(a))) {
+      const i = ow.get(folderOf(a));
+      Object.assign(app, { installed: true, version: i.version, path: i.dir, installDir: path.join(appsDir, folderOf(a)) });
+      ow.delete(folderOf(a));
     } else if (ow) {
-      app.installDir = path.join(appsDir, a.uid);
+      app.installDir = path.join(appsDir, folderOf(a));
     } else if (a.kind === 'appimage') {
       const file = thglAppImage(appsDir);
       app.installDir = path.dirname(file);
@@ -178,6 +194,7 @@ function listApps(appsDir = paths.appsDir()) {
 
 /** Command to install (or update) an app: [file, ...args]. */
 function installCommand(app) {
+  if (app.tool) return [paths.tool(app.tool)];
   if (app.kind === 'ow-electron') return [paths.tool('fetch-ow-electron-app.sh'), app.uid];
   if (app.kind === 'opk') return [paths.tool('fetch-opk-app.sh'), app.uid];
   if (app.id === 'thgl-companion') return [paths.tool('fetch-thgl-companion.sh')];

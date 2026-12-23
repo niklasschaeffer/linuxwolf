@@ -21,6 +21,24 @@ const OW_GAMES = {
     windowTitle: /^World of Warcraft/i,
     installDirs: ['Program Files (x86)\\World of Warcraft\\_forever_', 'Program Files\\World of Warcraft\\_forever_'],
   },
+  765: {
+    title: 'World of Warcraft',
+    exe: ['wow.exe', 'wowt.exe', 'wowb.exe'],
+    pathMatch: /\\_(retail|ptr|xptr|beta)_\\/i,
+    windowTitle: /^World of Warcraft/i,
+    installDirs: ['Program Files (x86)\\World of Warcraft\\_retail_', 'Program Files\\World of Warcraft\\_retail_'],
+  },
+  21630: {
+    title: 'World of Warcraft: Classic',
+    exe: ['wowclassic.exe', 'wowclassict.exe', 'wowclassicb.exe'],
+    pathMatch: /\\_(classic|anniversary)\w*_\\/i,
+    windowTitle: /^World of Warcraft/i,
+    installDirs: ['_classic_', '_classic_era_', '_anniversary_'].map((d) => `Program Files (x86)\\World of Warcraft\\${d}`),
+  },
+  6350: { title: 'Final Fantasy XIV', exe: 'ffxiv_dx11.exe' },
+  10110: { title: 'Elder Scrolls Online', exe: 'eso64.exe' },
+  7412: { title: 'Star Wars: The Old Republic', exe: 'swtor.exe' },
+  27356: { title: 'Fellowship', exe: 'fellowship-win64-shipping.exe' },
   23186: { title: 'Palia', steamAppId: 2707930, exe: 'paliaclientsteam-win64-shipping.exe' },
 };
 
@@ -31,7 +49,8 @@ function exePath(p) {
 
 function matches(def, p) {
   if (def.steamAppId && p.steamAppId === def.steamAppId) return true;
-  if (!def.exe || p.exe.toLowerCase() !== def.exe) return false;
+  if (!def.exe || ![].concat(def.exe).includes(p.exe.toLowerCase())) return false;
+  if (def.pathMatch) return def.pathMatch.test(exePath(p));
   return !def.pathIncludes || exePath(p).toLowerCase().includes(def.pathIncludes.toLowerCase());
 }
 
@@ -90,7 +109,7 @@ function findInstall(classId, prefixes = candidatePrefixes()) {
   if (!def || !def.installDirs) return null;
   for (const prefix of prefixes) {
     for (const dir of def.installDirs) {
-      const rel = [...dir.split('\\'), def.exe];
+      const rel = [...dir.split('\\'), [].concat(def.exe)[0]];
       // Case-insensitive walk, like Windows.
       let cur = path.join(prefix, 'drive_c');
       let ok = true;

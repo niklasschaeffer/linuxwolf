@@ -70,6 +70,7 @@ function appCard(a) {
   else if (a.installed) status = `<span class="dot"></span><span class="last">Installed${a.version ? ` · ${esc(a.version)}` : ''}</span>`;
   else status = `<span class="dot"></span><span class="last">Not installed · from ${esc(a.source || 'its developer')}</span>`;
   const missing = (a.needs || []).filter((t) => S.system.tools[t] === false);
+  const unavailable = (a.uses || []).filter((t) => S.system.tools[t] === false);
 
   const buttons = [];
   if (!a.installed) {
@@ -80,7 +81,7 @@ function appCard(a) {
     buttons.push(`<button class="btn primary" data-act="app:launch" data-id="${esc(a.id)}" ${task ? 'disabled' : ''}>Start</button>`);
   }
   if (a.check) buttons.push(`<button class="btn" data-act="app:check" data-id="${esc(a.id)}" ${task ? 'disabled' : ''}>Setup check</button>`);
-  if (a.installed && (a.kind === 'ow-electron' || a.kind === 'opk') && !a.running) buttons.push(`<button class="btn" data-act="app:install" data-id="${esc(a.id)}" title="Look for a newer version at Overwolf" ${task ? 'disabled' : ''}>Update</button>`);
+  if (a.installed && (a.kind === 'ow-electron' || a.kind === 'opk') && !a.running) buttons.push(`<button class="btn" data-act="app:install" data-id="${esc(a.id)}" title="Look for a newer version" ${task ? 'disabled' : ''}>Update</button>`);
   if (a.installed) buttons.push(`<button class="btn" data-act="app:openFolder" data-id="${esc(a.id)}">Folder</button>`);
   if (a.installed && !a.running) buttons.push(`<button class="btn danger" data-act="app:remove" data-id="${esc(a.id)}">Remove</button>`);
 
@@ -95,6 +96,7 @@ function appCard(a) {
     ${a.games.length ? `<div class="chips">${gameChips}</div>` : ''}
     <div class="status">${status}</div>
     ${missing.length && !a.installed ? `<div class="hint">Install needs: ${missing.map((t) => `<code>${esc(t)}</code>`).join(' ')} (not found)</div>` : ''}
+    ${unavailable.length ? `<div class="hint">Video recording needs: ${unavailable.map((t) => `<code>${esc(t)}</code>`).join(' ')} (not found)</div>` : ''}
     <div class="actions">${buttons.join('')}
       <span class="spacer"></span>
       ${a.games.length ? `<label class="toggle" title="Start ${esc(a.name)} when ${esc(a.gameNames.join(' or '))} starts"><input type="checkbox" data-auto="${esc(a.id)}" ${a.autoStart ? 'checked' : ''} ${a.installed ? '' : 'disabled'}>With game</label>` : ''}

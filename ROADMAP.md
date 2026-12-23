@@ -67,6 +67,13 @@ Electron serves the app from `overwolf-extension://<uid>/` and gives it an
 - [x] Headless test with the real app; listed in the desktop app.
 - [ ] Run it with WoW Forever on a real Plasma desktop.
 
+## Side track: Archon App with video recording (see [docs/archon.md](docs/archon.md))
+
+- [x] ow-electron packages `utility` (game detection) and `recorder`
+  (replay buffer and recording with gpu-screen-recorder).
+- [x] Install script, entry in the desktop app, headless test with the real app.
+- [ ] Record a real pull on Plasma (GPU encoding, Wayland, logged in).
+
 ## Step 3: Metabot + Aniimo end to end
 
 - Metabot detects Aniimo started through Steam/Proton and shows its
