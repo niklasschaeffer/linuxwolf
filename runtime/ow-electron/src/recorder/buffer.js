@@ -1,18 +1,26 @@
 'use strict';
 // A running capture, kept as one-second segments on disk.
 //
-//   capture program -> named pipe -> ffmpeg (copy) -> seg000001.mkv, ...
+//   capture program -> named pipe -> ffmpeg (copy) -> head.mkv, seg000001.mkv, ...
 //
 // Old segments are deleted, so the folder is a rolling replay buffer. A
 // "clip" pins the segments from a moment in the past, keeps growing until it
 // is stopped and is then joined into one .mp4 without re-encoding.
+//
+// The segments are pieces of one Matroska stream: only head.mkv has the
+// stream's header, and head.mkv plus any run of segments is a valid file. So
+// ffmpeg opens one input for a clip, however long it is. As files of their
+// own, ffmpeg would have to analyse each one (about 50 ms in Full HD), and
+// apps do not wait that long for the video: Archon gives up after 30 s.
 
 const childProcess = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
 const log = require('../log');
-const { run, sleep } = require('./util');
+const { sleep } = require('./util');
 
 const DIR_PREFIX = '.linuxwolf-';
 
@@ -27,6 +35,27 @@ function cleanStale(root) {
     if (!pid || fs.existsSync(`/proc/${pid}`)) continue;
     fs.rmSync(path.join(root, n), { recursive: true, force: true });
   }
+}
+
+/** Write the Matroska stream that `files` make up, in this order, to an .mp4 file. */
+async function remux(ffmpeg, files, filePath, timeout = 300000) {
+  const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'matroska', '-i', 'pipe:0', '-map', '0', '-c', 'copy', filePath];
+  const proc = childProcess.spawn(ffmpeg, args, { stdio: ['pipe', 'ignore', 'pipe'], timeout, killSignal: 'SIGKILL' });
+  let stderr = '';
+  proc.stderr.on('data', (d) => {
+    stderr = (stderr + d).slice(-4000);
+  });
+  const exit = new Promise((resolve) => {
+    proc.on('error', (e) => resolve(e.message));
+    proc.on('close', (code, signal) => resolve(code === 0 ? null : stderr.trim().split('\n').pop() || `ffmpeg ended with ${signal || code}`));
+  });
+  const read = async function* () {
+    for (const f of files) yield await fs.promises.readFile(f);
+  };
+  const unsent = await pipeline(Readable.from(read(), { highWaterMark: 1 }), proc.stdin).then(() => null, (e) => e.message);
+  // If ffmpeg gave up, `unsent` is only a broken pipe and ffmpeg knows why.
+  const error = (await exit) || unsent;
+  if (error) throw new Error(`the video could not be written: ${error}`);
 }
 
 class Capture extends EventEmitter {
@@ -54,6 +83,7 @@ class Capture extends EventEmitter {
     fs.mkdirSync(this.root, { recursive: true });
     cleanStale(this.root);
     this.dir = fs.mkdtempSync(path.join(this.root, `${DIR_PREFIX}${process.pid}-`));
+    this.head = path.join(this.dir, 'head.mkv');
     try {
       const fifo = path.join(this.dir, 'stream.mkv');
       childProcess.execFileSync('mkfifo', ['-m', '600', fifo]);
@@ -94,7 +124,8 @@ class Capture extends EventEmitter {
 
   startSegmenter(fifo) {
     const args = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-fflags', 'nobuffer', '-probesize', '1M', '-analyzeduration', '500000', '-f', 'matroska', '-i', fifo];
-    args.push('-map', '0', '-c', 'copy', '-f', 'segment', '-segment_time', '0.5', '-segment_format', 'matroska', '-reset_timestamps', '1');
+    args.push('-map', '0', '-c', 'copy', '-f', 'segment', '-segment_time', '0.5', '-segment_format', 'matroska', '-segment_format_options', 'live=1');
+    args.push('-individual_header_trailer', '0', '-segment_header_filename', this.head);
     args.push('-segment_list', 'pipe:1', '-segment_list_type', 'csv', path.join(this.dir, 'seg%06d.mkv'));
     this.seg = childProcess.spawn(this.ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let rest = '';
@@ -166,11 +197,7 @@ class Capture extends EventEmitter {
       if (to < 0) to = this.segments.length - 1;
       if (from < 0 || to < from) throw new Error('nothing was captured in this time');
       const segs = this.segments.slice(from, to + 1);
-      const list = `${path.join(this.dir, path.basename(filePath))}.txt`;
-      const lines = segs.flatMap((s) => [`file '${path.basename(s.file)}'`, `duration ${((s.end - s.start) / 1000).toFixed(6)}`]);
-      fs.writeFileSync(list, `ffconcat version 1.0\n${lines.join('\n')}\n`);
-      const r = await run(this.ffmpeg, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-i', list, '-map', '0', '-c', 'copy', filePath], 300000);
-      if (!r.ok) throw new Error(`the video could not be written: ${r.stderr.trim().split('\n').pop()}`);
+      await remux(this.ffmpeg, [this.head, ...segs.map((seg) => seg.file)], filePath);
       return { filePath, duration: Math.round(segs[segs.length - 1].end - segs[0].start), startTimeEpoch: Math.round(this.epoch + segs[0].start) };
     } finally {
       this.release(pin);
