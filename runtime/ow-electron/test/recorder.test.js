@@ -7,7 +7,7 @@ const { execFileSync } = require('child_process');
 const backend = require('../src/recorder/backend');
 const { Recorder } = require('../src/recorder');
 const { coverFromSources, localImage, renderCover } = require('../src/recorder/chat-overlay');
-const { cleanStale } = require('../src/recorder/buffer');
+const { Capture, cleanStale } = require('../src/recorder/buffer');
 const { which, sleep } = require('../src/recorder/util');
 const { tmpdir } = require('./helpers');
 
@@ -137,6 +137,49 @@ test('the game\'s monitor is recorded, unless the app or LINUXWOLF_CAPTURE chose
   assert.deepEqual(await backend.captureTarget(b, { monitorId: 'gone', gameOutput, env: {} }), { target: 'HDMI-A-1', auto: true });
   assert.equal((await backend.captureTarget(b, { env: {} })).auto, true);
   assert.deepEqual(await backend.captureTarget(b, { monitorId: 'DP-1', gameOutput, env: { LINUXWOLF_CAPTURE: 'portal' } }), { target: 'portal', auto: false });
+});
+
+test('a long fight is saved long before Archon gives up waiting', { skip: noVideo, timeout: 120000 }, async () => {
+  // Archon waits 30 s for the video. This is 25 minutes, delivered as fast as
+  // possible instead of in real time. The big picture makes each segment as
+  // costly to open as a real one, while the files stay small.
+  const SECONDS = 1500;
+  const root = tmpdir();
+  const loop = path.join(root, 'loop.mkv');
+  execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=gray:s=3840x2160:r=30', '-f', 'lavfi', '-i', 'sine=r=48000', '-t', '5', '-map', '0', '-map', '1', '-map', '1', '-map', '1',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency', '-g', '30', '-c:a', 'aac', loop]);
+  const capture = new Capture({
+    root,
+    keepMs: Infinity,
+    command: async (fifo) => ({
+      file: 'ffmpeg',
+      args: ['-nostdin', '-loglevel', 'error', '-y', '-stream_loop', String(SECONDS / 5 - 1), '-i', loop, '-map', '0', '-c', 'copy', '-f', 'matroska', '-live', '1', '-cluster_time_limit', '100', fifo],
+      env: {},
+    }),
+  });
+  try {
+    await capture.start();
+    const pin = capture.clip(Infinity);
+    if (!capture.ended) await new Promise((resolve) => capture.once('end', resolve));
+    assert.ok(capture.segments.length > SECONDS * 0.9, `${capture.segments.length} segments`);
+
+    const file = path.join(root, 'fight.mp4');
+    const began = Date.now();
+    const saved = await capture.save(pin, file);
+    const took = Date.now() - began;
+    assert.ok(took < 5000, `saving took ${took} ms`);
+
+    const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,nb_frames:format=duration', '-of', 'json', file], { encoding: 'utf8' }));
+    assert.deepEqual(probe.streams.map((s) => s.codec_type), ['video', 'audio', 'audio', 'audio']);
+    assert.ok(Math.abs(probe.format.duration * 1000 - saved.duration) < 1500, `${probe.format.duration} s, reported ${saved.duration} ms`);
+    assert.ok(Math.abs(saved.duration / 1000 - SECONDS) < SECONDS * 0.01, `${saved.duration} ms`);
+    // Nothing is lost where the segments meet (the segmenter drops up to 2 s at the very start).
+    assert.ok(probe.streams[0].nb_frames >= (SECONDS - 2) * 30, `${probe.streams[0].nb_frames} frames`);
+
+    await assert.rejects(capture.save(capture.clip(Infinity), path.join(root, 'missing', 'fight.mp4')), /could not be written: .*No such file/);
+  } finally {
+    capture.killNow();
+  }
 });
 
 test('replay buffer: clip from the past, saved as mp4', { skip: noVideo, timeout: 60000 }, async () => {

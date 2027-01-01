@@ -67,7 +67,9 @@ ow-electron packages `utility` (game detection) and `recorder` (OBS).
 - `src/recorder/` implements the recorder API:
   gpu-screen-recorder → named pipe → ffmpeg, which cuts the stream into
   one-second segments. Old ones are deleted, so the folder is a replay buffer.
-  A pull is saved by joining its segments without re-encoding.
+  A pull is saved by joining its segments without re-encoding. Archon waits
+  30 seconds for that, so the segments are pieces of one stream that ffmpeg
+  opens once, not files it has to analyse one by one.
 - `src/recorder/game-output.js` runs a small script in KWin that reports which
   monitor the game's window is on (over D-Bus, `src/dbus.js`).
 - `src/recorder/chat-overlay.js` turns the overlay into a box and a raw picture;
